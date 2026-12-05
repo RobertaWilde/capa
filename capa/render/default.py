@@ -20,6 +20,7 @@ import rich.table
 from rich.console import Console
 
 import capa.render.utils as rutils
+import capa.features.freeze as frz
 import capa.render.result_document as rd
 import capa.features.freeze.features as frzf
 from capa.rules import RuleSet
@@ -82,6 +83,66 @@ def render_meta(doc: rd.ResultDocument, console: Console):
         table.add_row(*row)
 
     console.print(table)
+
+
+def format_frozen_address(address: frz.Address) -> str:
+    if address.type == frz.AddressType.ABSOLUTE and isinstance(address.value, int):
+        return f"0x{address.value:x}"
+    return str(address.value)
+
+
+def render_reachability(doc: rd.ResultDocument, console: Console):
+    """
+    render the call-graph reachability summary and the pruning basis.
+
+    The full machine-readable index and per-function rationale are emitted
+    in the JSON report under ``meta.analysis.reachability``.
+    """
+    analysis = doc.meta.analysis
+    if not isinstance(analysis, rd.StaticAnalysis) or analysis.reachability is None:
+        return
+
+    reach = analysis.reachability
+    console.print()
+    console.print(bold_markup("call graph reachability"))
+
+    summary = rich.table.Table(show_header=False, min_width=100)
+    summary.add_column()
+    summary.add_column()
+    summary.add_row("mode", reach.mode)
+    summary.add_row(
+        "functions",
+        f"{reach.reachable_count} reachable, {reach.unreachable_count} unreachable "
+        f"of {reach.enumerated_function_count} analyzed functions",
+    )
+    summary.add_row("entry roots", str(reach.entry_count))
+    summary.add_row(
+        "call edges",
+        f"{reach.edge_count} total ({reach.direct_edge_count} direct, "
+        f"{reach.indirect_edge_count} indirect, {reach.unresolved_indirect_edge_count} unresolved)",
+    )
+    summary.add_row("pruned functions", str(reach.pruned_count))
+    summary.add_row("propagation", f"{reach.propagation_passes} pass(es), {reach.analysis_time_ms:.2f} ms")
+    console.print(summary)
+
+    if reach.pruned_functions:
+        pruned_table = rich.table.Table(show_header=True, header_style="bold", min_width=100)
+        pruned_table.add_column("pruned function")
+        pruned_table.add_column("pruning basis")
+
+        max_shown = 20
+        for pruned in reach.pruned_functions[:max_shown]:
+            address = format_frozen_address(pruned.address)
+            label = f"{address} ({pruned.name})" if pruned.name else address
+            pruned_table.add_row(label, pruned.basis)
+        console.print(pruned_table)
+
+        remaining = len(reach.pruned_functions) - max_shown
+        if remaining > 0:
+            console.print(
+                f"... and {remaining} more unreachable function(s); "
+                "see meta.analysis.reachability.pruned_functions in the JSON report"
+            )
 
 
 def find_subrule_matches(doc: rd.ResultDocument):
@@ -326,6 +387,7 @@ def render_default(doc: rd.ResultDocument) -> str:
     console = Console(highlight=False)
     with console.capture() as capture:
         render_meta(doc, console)
+        render_reachability(doc, console)
         render_attack(doc, console)
         render_maec(doc, console)
         render_mbc(doc, console)

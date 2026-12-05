@@ -31,6 +31,18 @@ large functions and figuring out their capabilities and their address of occurre
 To use this, you can copy the virtual addresses from your favorite disassembler and pass them to capa as follows:
 `capa sample.exe --restrict-to-functions 0x4019C0,0x401CD0`. If you add the `-v` option then capa will extract the interesting parts of a function for you.
 
+### call-graph reachability pruning
+
+For static analysis, capa builds a `function -> reachability -> call edges` index from the extractor's call graph and runs a single reachability propagation pass from the entry roots (program entry point, exported functions, and the recovered `main`) *before* rule matching. Functions that no call path reaches are dead code, so capa skips matching rules inside them; this prevents capabilities that only exist in never-invoked functions from appearing in the report. Recursion and propagation cycles are handled by the worklist traversal (each function is visited once), and indirect calls are recorded as call edges: resolved indirect targets propagate like direct edges, while unresolved indirect calls (e.g. `call eax`, `call [edx+4]`) are preserved in the index and counts.
+
+Control the behavior with `--reachability-mode`:
+
+- `prune` (default): skip matching in provably unreachable functions and record the pruning basis.
+- `annotate`: match every function (legacy coverage) but still compute and report reachability.
+- `off`: disable reachability analysis entirely and restore the previous behavior.
+
+The pruning basis is part of the JSON report under `meta.analysis.reachability`: `roots`, `edges` (the call-edge index), `functions` (per-function reachability state and evidence), and `pruned_functions` (the address, name, and human-readable reason why each function was pruned). The default text report shows a summary table and the pruned functions with their basis. Extractors that do not provide call edges (for example file-only backends) automatically fall back to analyzing every function, so existing rules and workflows are unaffected. Functions selected with `--restrict-to-functions` are treated as additional roots and are never pruned.
+
 ### only analyze selected processes
 Use the `--restrict-to-processes` option to extract capabilities from only a selected set of processes. This is useful for filtering the noise 
 generated from analyzing non-malicious processes that can be reported by some sandboxes, as well as reduce the execution time 

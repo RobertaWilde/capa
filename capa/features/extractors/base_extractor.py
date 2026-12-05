@@ -18,7 +18,7 @@ import hashlib
 import dataclasses
 from copy import copy
 from types import MethodType
-from typing import Any, Union, Iterator, TypeAlias
+from typing import TYPE_CHECKING, Any, Union, Iterator, Optional, TypeAlias
 from dataclasses import dataclass
 
 import capa.features.address
@@ -30,6 +30,9 @@ from capa.features.address import (
     DynamicCallAddress,
     AbsoluteVirtualAddress,
 )
+
+if TYPE_CHECKING:
+    from capa.analysis.reachability import CallEdge
 
 # feature extractors may reference functions, BBs, insns by opaque handle values.
 # you can use the `.address` property to get and render the address of the feature.
@@ -114,6 +117,12 @@ class StaticFeatureExtractor(abc.ABC):
 
     This class is not instantiated directly; it is the base class for other implementations.
     """
+
+    # When set by a function filter (see `FunctionFilter`), these addresses
+    # are treated as reachability roots: the caller explicitly narrowed the
+    # analysis scope to them, so they must never be pruned even though the
+    # call graph collected for the filtered function set is incomplete.
+    _reachability_roots: Optional[frozenset[Address]] = None
 
     def __init__(self, hashes: SampleHashes):
         #
@@ -219,6 +228,46 @@ class StaticFeatureExtractor(abc.ABC):
         """
         raise KeyError(addr)
 
+    def get_function_display_name(self, addr: Address) -> Optional[str]:
+        """
+        fetch a human-readable name for a function for reachability output.
+
+        Unlike :meth:`get_function_name`, this may return symbol names for
+        ordinary (non-library) functions and is used to make pruning
+        rationale readable.  The default returns ``None``; backends that
+        maintain symbol names should override it.
+        """
+        return None
+
+    def get_entry_points(self) -> Iterator[Address]:
+        """
+        fetch the entry roots from which call-graph reachability is propagated.
+
+        Backends should yield the program entry point (e.g. PE AddressOfEntryPoint
+        or ELF e_entry) and, when applicable, exported function addresses that
+        may be invoked by external code.
+
+        The default implementation yields nothing; extractors that do not
+        override :meth:`extract_call_edges` together with this method do not
+        participate in reachability pruning and capa keeps analyzing all
+        functions (legacy behavior).
+        """
+        return iter(())
+
+    def extract_call_edges(self, fh: FunctionHandle) -> Iterator["CallEdge"]:
+        """
+        yield the call edges originating in the given function.
+
+        Each edge is a :class:`capa.analysis.reachability.CallEdge` with the
+        caller (``source``), the resolved callee (``target``, or ``None`` for
+        an unresolved indirect call), the edge kind and the call-site address.
+
+        This hook feeds the ``function - reachability - call edge`` index that
+        is propagated once before rule matching.  The default implementation
+        yields no edges.
+        """
+        return iter(())
+
     @abc.abstractmethod
     def extract_function_features(self, fh: FunctionHandle) -> Iterator[tuple[Feature, Address]]:
         """
@@ -319,6 +368,10 @@ def FunctionFilter(extractor: StaticFeatureExtractor, functions: set) -> StaticF
     # with some of these tests needing to install a functions filter on the extractor object.
     new_extractor = copy(extractor)
     new_extractor.get_functions = MethodType(filtered_get_functions, extractor)  # type: ignore
+
+    # mark the explicitly selected functions as reachability roots so the
+    # pre-matching propagation never prunes the filtered analysis scope.
+    new_extractor._reachability_roots = frozenset(functions)
 
     return new_extractor
 

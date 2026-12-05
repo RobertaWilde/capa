@@ -91,6 +91,142 @@ class LibraryFunction(Model):
     name: str
 
 
+class ReachabilityEdge(Model):
+    """one edge in the function call graph index."""
+
+    source: frz.Address
+    target: Optional[frz.Address] = None
+    kind: Literal["direct", "indirect"]
+    call_site: Optional[frz.Address] = None
+    detail: Optional[str] = None
+
+
+class ReachabilityFunction(Model):
+    """reachability state of one function node in the index."""
+
+    address: frz.Address
+    name: Optional[str] = None
+    is_entry: bool = False
+    enumerated: bool = True
+    reachable: bool
+    reason: Literal["entry", "call", "none"]
+    root: Optional[frz.Address] = None
+    parent: Optional[frz.Address] = None
+    depth: int = 0
+    outgoing_edge_count: int = 0
+
+
+class ReachabilityPrunedFunction(Model):
+    """the pruning basis recorded for one unreachable function."""
+
+    address: frz.Address
+    name: Optional[str] = None
+    basis: str
+    reason: str = "none"
+    depth: int = 0
+    path: tuple[frz.Address, ...] = ()
+
+
+class ReachabilityAnalysis(Model):
+    """
+    Call-graph reachability index, propagation outcome and pruning basis.
+
+    This is the machine-readable output of the reachability pass that runs
+    once before rule matching.  It mirrors the in-memory
+    ``function - reachability - call edge`` index.
+    """
+
+    mode: str
+    function_count: int
+    enumerated_function_count: int
+    entry_count: int
+    reachable_count: int
+    unreachable_count: int
+    pruned_count: int
+    edge_count: int
+    direct_edge_count: int
+    indirect_edge_count: int
+    unresolved_indirect_edge_count: int
+    analysis_time_ms: float
+    propagation_passes: int
+    roots: tuple[frz.Address, ...]
+    edges: tuple[ReachabilityEdge, ...]
+    functions: tuple[ReachabilityFunction, ...]
+    pruned_functions: tuple[ReachabilityPrunedFunction, ...]
+
+    @classmethod
+    def from_report(cls, report: "capa.analysis.reachability.ReachabilityReport") -> "ReachabilityAnalysis":
+        from capa.features.address import AbsoluteVirtualAddress
+
+        def to_addr(value: int) -> frz.Address:
+            return frz.Address.from_capa(AbsoluteVirtualAddress(value))
+
+        def to_opt_addr(value: Optional[int]) -> Optional[frz.Address]:
+            if value is None:
+                return None
+            return to_addr(value)
+
+        edges = tuple(
+            ReachabilityEdge(
+                source=to_addr(edge.source),
+                target=to_opt_addr(edge.target),
+                kind=edge.kind.value,
+                call_site=to_opt_addr(edge.call_site),
+                detail=edge.detail,
+            )
+            for edge in sorted(report.index.edges, key=lambda e: (e.source, e.call_site or 0, e.target or 0))
+        )
+
+        functions = tuple(
+            ReachabilityFunction(
+                address=to_addr(node.address),
+                name=node.name,
+                is_entry=node.is_entry,
+                enumerated=node.enumerated,
+                reachable=node.reachable,
+                reason=node.evidence.reason.value if node.evidence is not None else "none",
+                root=to_opt_addr(node.evidence.root if node.evidence is not None else None),
+                parent=to_opt_addr(node.evidence.parent if node.evidence is not None else None),
+                depth=node.evidence.depth if node.evidence is not None else 0,
+                outgoing_edge_count=node.outgoing_edge_count,
+            )
+            for node in sorted(report.index.nodes.values(), key=lambda n: n.address)
+        )
+
+        pruned = tuple(
+            ReachabilityPrunedFunction(
+                address=to_addr(entry.address),
+                name=entry.name,
+                basis=entry.basis,
+                reason=entry.reason,
+                depth=entry.depth,
+                path=tuple(to_addr(step) for step in entry.path),
+            )
+            for entry in report.rationale(only_pruned=True)
+        )
+
+        summary = report.summary()
+        return cls(
+            mode=getattr(report, "mode", "prune"),
+            function_count=summary["function_count"],
+            enumerated_function_count=summary["enumerated_function_count"],
+            entry_count=summary["entry_count"],
+            reachable_count=summary["reachable_count"],
+            unreachable_count=summary["unreachable_count"],
+            pruned_count=summary["pruned_count"],
+            edge_count=summary["edge_count"],
+            direct_edge_count=summary["direct_edge_count"],
+            indirect_edge_count=summary["indirect_edge_count"],
+            unresolved_indirect_edge_count=summary["unresolved_indirect_edge_count"],
+            analysis_time_ms=summary["analysis_time_ms"],
+            propagation_passes=summary["propagation_passes"],
+            roots=tuple(to_addr(root) for root in report.roots),
+            edges=edges,
+            functions=functions,
+            pruned_functions=pruned,
+        )
+
+
 class FunctionFeatureCount(Model):
     address: frz.Address
     count: int
@@ -124,6 +260,10 @@ class StaticAnalysis(Model):
     layout: StaticLayout
     feature_counts: StaticFeatureCounts
     library_functions: tuple[LibraryFunction, ...]
+    # Call-graph reachability index/propagation result and pruning basis.
+    # Absent (None) for extractors without call-graph support or when the
+    # feature is disabled; old result documents validate without this field.
+    reachability: Optional[ReachabilityAnalysis] = None
 
 
 class DynamicAnalysis(Model):

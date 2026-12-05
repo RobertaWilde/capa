@@ -25,6 +25,7 @@ import capa.features.extractors.viv.file
 import capa.features.extractors.viv.insn
 import capa.features.extractors.viv.global_
 import capa.features.extractors.viv.function
+import capa.features.extractors.viv.callgraph
 import capa.features.extractors.viv.basicblock
 from capa.features.common import Feature
 from capa.features.address import Address, AbsoluteVirtualAddress
@@ -99,3 +100,22 @@ class VivisectFeatureExtractor(StaticFeatureExtractor):
 
     def get_function_name(self, addr):
         return viv_utils.get_function_name(self.vw, addr)  # type: ignore  # addr is AbsoluteVirtualAddress (int subclass) in this extractor
+
+    def get_function_display_name(self, addr):
+        name = self.vw.getName(int(addr))
+        if not name:
+            return None
+        # viv prefixes file-local symbol names with the loaded file key,
+        # e.g. "sample.dead_function"; drop that prefix for display.
+        for file_key in self.vw.filemeta.keys():
+            prefix = f"{file_key}."
+            if name.startswith(prefix):
+                return name[len(prefix) :]
+        return name
+
+    def get_entry_points(self):
+        for va in capa.features.extractors.viv.callgraph.get_entry_points(self.vw):
+            yield AbsoluteVirtualAddress(va)
+
+    def extract_call_edges(self, fh: FunctionHandle):
+        yield from capa.features.extractors.viv.callgraph.extract_call_edges(self.vw, fh)

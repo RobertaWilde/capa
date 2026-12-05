@@ -15,12 +15,13 @@
 import logging
 import itertools
 import collections
-from typing import Optional
+from typing import Optional, Sequence
 from dataclasses import dataclass
 
 from capa.rules import Rule, Scope, RuleSet
 from capa.engine import FeatureSet, MatchResults
 from capa.features.address import NO_ADDRESS
+from capa.analysis.reachability import ReachabilityConfig, ReachabilityReport
 from capa.render.result_document import (
     LibraryFunction,
     StaticFeatureCounts,
@@ -70,10 +71,18 @@ class Capabilities:
     matches: MatchResults
     feature_counts: StaticFeatureCounts | DynamicFeatureCounts
     library_functions: Optional[tuple[LibraryFunction, ...]] = None
+    # Call-graph reachability result for static analysis, when reachability
+    # analysis ran (i.e. the extractor provided call edges).  Used by renderers
+    # to emit pruning annotations and the pruning basis.
+    reachability: Optional[ReachabilityReport] = None
 
 
 def find_capabilities(
-    ruleset: RuleSet, extractor: FeatureExtractor, disable_progress: bool = False, **kwargs
+    ruleset: RuleSet,
+    extractor: FeatureExtractor,
+    disable_progress: bool = False,
+    reachability: Optional[ReachabilityConfig | str] = None,
+    reachability_roots: Optional[Sequence[object]] = None,
 ) -> Capabilities:
     from capa.capabilities.static import find_static_capabilities
     from capa.capabilities.dynamic import find_dynamic_capabilities
@@ -82,9 +91,17 @@ def find_capabilities(
         # for the time being, extractors are either static or dynamic.
         # Remove this assertion once that has changed
         assert not isinstance(extractor, DynamicFeatureExtractor)
-        return find_static_capabilities(ruleset, extractor, disable_progress=disable_progress, **kwargs)
+        return find_static_capabilities(
+            ruleset,
+            extractor,
+            disable_progress=disable_progress,
+            reachability=reachability,
+            reachability_roots=reachability_roots,
+        )
     if isinstance(extractor, DynamicFeatureExtractor):
-        return find_dynamic_capabilities(ruleset, extractor, disable_progress=disable_progress, **kwargs)
+        # reachability pruning is a static call-graph feature; dynamic
+        # analysis walks traces and ignores the reachability options.
+        return find_dynamic_capabilities(ruleset, extractor, disable_progress=disable_progress)
 
     raise ValueError(f"unexpected extractor type: {extractor.__class__.__name__}")
 

@@ -4,6 +4,7 @@
 
 ### New Features
 - Aho-Corasick automaton generation and scan of regex literals to speed up rule matching #3073 corkami@google.com
+- analysis: add a `function - reachability - call edge` index with a single pre-matching reachability propagation pass; static matching now prunes functions unreachable from entry roots (and can annotate or disable via `--reachability-mode {prune, annotate, off}`), with the call graph, per-function evidence, and pruning basis emitted under `meta.analysis.reachability` in the JSON report. The vivisect backend collects direct/indirect call edges and format-aware entry roots; extractors without call edges keep the legacy all-functions behavior.
 
 ### Breaking Changes
 

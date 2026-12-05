@@ -633,7 +633,9 @@ def get_signatures(sigs_path: Path) -> list[Path]:
     return paths
 
 
-def get_sample_analysis(format_, arch, os_, extractor, rules_path, feature_counts, library_functions):
+def get_sample_analysis(
+    format_, arch, os_, extractor, rules_path, feature_counts, library_functions, reachability=None
+):
     if isinstance(extractor, StaticFeatureExtractor):
         return rdoc.StaticAnalysis(
             format=format_,
@@ -651,6 +653,7 @@ def get_sample_analysis(format_, arch, os_, extractor, rules_path, feature_count
             ),
             feature_counts=feature_counts,
             library_functions=library_functions,
+            reachability=(rdoc.ReachabilityAnalysis.from_report(reachability) if reachability is not None else None),
         )
     elif isinstance(extractor, DynamicFeatureExtractor):
         return rdoc.DynamicAnalysis(
@@ -719,6 +722,7 @@ def collect_metadata(
             rules,
             capabilities.feature_counts,
             capabilities.library_functions,
+            capabilities.reachability,
         ),
     )
 

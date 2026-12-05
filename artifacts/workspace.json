@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid68138",
+  "B": "/home/dev/feedback/uid68138",
+  "sha": "60d107effd5cf73593f9b8022397d8be2fb91bae",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "mandiant",
+    "repo": "capa",
+    "sha": "60d107effd5cf73593f9b8022397d8be2fb91bae"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "capa",
+    "cloneUrl": "https://github.com/RobertaWilde/capa.git"
+  },
+  "at": "2026-12-04T23:45:08.406Z"
+}

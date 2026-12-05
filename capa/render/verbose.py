@@ -232,6 +232,27 @@ def render_static_meta(console: Console, meta: rd.StaticMetadata):
         ),
     ]
 
+    reachability = meta.analysis.reachability
+    if reachability is not None:
+        rows.extend([
+            ("reachability mode", reachability.mode),
+            (
+                "reachable functions",
+                f"{reachability.reachable_count}/{reachability.enumerated_function_count}",
+            ),
+            ("pruned functions", str(reachability.pruned_count)),
+            (
+                "call edges",
+                (
+                    f"{reachability.edge_count} "
+                    f"({reachability.direct_edge_count} direct, "
+                    f"{reachability.indirect_edge_count} indirect, "
+                    f"{reachability.unresolved_indirect_edge_count} unresolved)"
+                ),
+            ),
+            ("reachability time", f"{reachability.analysis_time_ms:.2f} ms"),
+        ])
+
     for row in rows:
         grid.add_row(*row)
 

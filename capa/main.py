@@ -39,6 +39,7 @@ import capa.rules.cache
 import capa.render.default
 import capa.render.verbose
 import capa.render.vverbose
+import capa.analysis.reachability
 import capa.render.result_document
 import capa.render.result_document as rdoc
 from capa.rules import RuleSet
@@ -329,6 +330,21 @@ def install_common_args(parser, wanted=None):
             type=lambda s: s.replace(" ", "").split(","),
             default=[],
             help="provide a list of comma-separated process IDs to analyze (dynamic analysis).",
+        )
+
+    if "reachability" in wanted:
+        parser.add_argument(
+            "--reachability-mode",
+            type=str,
+            choices=("prune", "annotate", "off"),
+            default="prune",
+            help=(
+                "control call-graph reachability handling for static analysis: "
+                "prune (default) skips rule matching in functions unreachable from entry "
+                "points and records the pruning basis in the JSON report; "
+                "annotate analyzes every function but marks reachability; "
+                "off disables reachability analysis and restores the legacy behavior."
+            ),
         )
 
     if "os" in wanted:
@@ -992,6 +1008,7 @@ def main(argv: Optional[list[str]] = None):
             "tag",
             "restrict-to-functions",
             "restrict-to-processes",
+            "reachability",
         },
     )
     parser.add_argument("-j", "--json", action="store_true", help="emit JSON instead of text")
@@ -1034,7 +1051,19 @@ def main(argv: Optional[list[str]] = None):
     except ShouldExitError as e:
         return e.status_code
 
-    capabilities: Capabilities = find_capabilities(rules, extractor, disable_progress=args.quiet)
+    reachability_config = capa.analysis.reachability.ReachabilityConfig.parse(args.reachability_mode)
+
+    # functions explicitly selected with --restrict-to-functions are analysis
+    # roots: the user asked for them directly, so they must never be pruned.
+    reachability_roots = [int(addr, 0) for addr in args.restrict_to_functions] if args.restrict_to_functions else None
+
+    capabilities: Capabilities = find_capabilities(
+        rules,
+        extractor,
+        disable_progress=args.quiet,
+        reachability=reachability_config,
+        reachability_roots=reachability_roots,
+    )
 
     meta: rdoc.Metadata = capa.loader.collect_metadata(
         argv, args.input_file, input_format, args.rules, extractor, capabilities
@@ -1096,6 +1125,8 @@ def ida_main():
     assert isinstance(capabilities.feature_counts, rdoc.StaticFeatureCounts)
     meta.analysis.feature_counts = capabilities.feature_counts
     meta.analysis.library_functions = capabilities.library_functions or ()
+    if capabilities.reachability is not None:
+        meta.analysis.reachability = rdoc.ReachabilityAnalysis.from_report(capabilities.reachability)
 
     if has_static_limitation(rules, capabilities, is_standalone=False):
         capa.ida.helpers.inform_user_ida_ui("capa encountered warnings during analysis")
@@ -1148,6 +1179,8 @@ def ghidra_main():
     assert isinstance(capabilities.feature_counts, rdoc.StaticFeatureCounts)
     meta.analysis.feature_counts = capabilities.feature_counts
     meta.analysis.library_functions = capabilities.library_functions or ()
+    if capabilities.reachability is not None:
+        meta.analysis.reachability = rdoc.ReachabilityAnalysis.from_report(capabilities.reachability)
 
     if has_static_limitation(rules, capabilities, is_standalone=False):
         logger.info("capa encountered warnings during analysis")

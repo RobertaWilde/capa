@@ -16,6 +16,7 @@ import time
 import logging
 import itertools
 import collections
+from typing import Optional, Sequence
 from dataclasses import dataclass
 
 import capa.engine
@@ -24,7 +25,9 @@ import capa.features.freeze as frz
 import capa.render.result_document as rdoc
 from capa.rules import Scope, RuleSet
 from capa.engine import FeatureSet, MatchResults
+from capa.analysis.callgraph import build_index_from_handles
 from capa.capabilities.common import Capabilities, find_file_capabilities
+from capa.analysis.reachability import ReachabilityConfig, ReachabilityReport
 from capa.features.extractors.base_extractor import BBHandle, InsnHandle, FunctionHandle, StaticFeatureExtractor
 
 logger = logging.getLogger(__name__)
@@ -149,7 +152,11 @@ def find_code_capabilities(ruleset: RuleSet, extractor: StaticFeatureExtractor, 
 
 
 def find_static_capabilities(
-    ruleset: RuleSet, extractor: StaticFeatureExtractor, disable_progress: bool = False
+    ruleset: RuleSet,
+    extractor: StaticFeatureExtractor,
+    disable_progress: bool = False,
+    reachability: Optional[ReachabilityConfig | str] = None,
+    reachability_roots: Optional[Sequence[object]] = None,
 ) -> Capabilities:
     all_function_matches: MatchResults = collections.defaultdict(list)
     all_bb_matches: MatchResults = collections.defaultdict(list)
@@ -165,16 +172,55 @@ def find_static_capabilities(
     functions: list[FunctionHandle] = list(extractor.get_functions())
     n_funcs: int = len(functions)
     n_libs: int = 0
+    n_unreachable: int = 0
     percentage: float = 0
+
+    # ------------------------------------------------------------------
+    # Call-graph reachability: build the function - reachability - call
+    # edge index and run exactly one propagation pass BEFORE matching.
+    # Extractors without call-edge support yield no report and the pipeline
+    # keeps the legacy "analyze every function" behavior.
+    # ------------------------------------------------------------------
+    reachability_config = ReachabilityConfig.parse(reachability)
+    reachability_report: Optional[ReachabilityReport] = None
+    if reachability_config.enabled:
+        reachability_index = build_index_from_handles(extractor, functions, extra_roots=reachability_roots)
+        if reachability_index.has_call_data():
+            reachability_report = reachability_index.propagate()
+            reachability_report.mode = reachability_config.mode.value
+            logger.info(
+                "reachability: %d/%d functions reachable from %d root(s); "
+                "%d function(s) pruned in %.2f ms (%d call edges, %d unresolved indirect)",
+                len(reachability_report.reachable),
+                len(reachability_index.nodes),
+                len(reachability_report.roots),
+                len(reachability_report.pruned),
+                reachability_report.elapsed_ms,
+                len(reachability_index.edges),
+                len(reachability_report.unresolved_indirect_edges),
+            )
+        else:
+            logger.debug(
+                "no call edges available from %s; reachability pruning disabled",
+                type(extractor).__name__,
+            )
 
     with capa.helpers.CapaProgressBar(
         console=capa.helpers.log_console, transient=True, disable=disable_progress
     ) as pbar:
         task = pbar.add_task(
-            "matching", total=n_funcs, unit="functions", postfix=f"skipped {n_libs} library functions, {percentage}%"
+            "matching",
+            total=n_funcs,
+            unit="functions",
+            postfix=(f"skipped {n_libs} library functions, {n_unreachable} unreachable, {percentage}%"),
         )
         for f in functions:
             t0 = time.time()
+
+            # library functions are excluded from matching (and reported in
+            # `library_functions`) using the backend's own signatures; keep
+            # that behavior before reachability pruning so their metadata is
+            # still collected.
             if extractor.is_library_function(f.address):
                 function_name = extractor.get_function_name(f.address)
                 logger.debug("skipping library function 0x%x (%s)", f.address, function_name)
@@ -182,8 +228,30 @@ def find_static_capabilities(
                     rdoc.LibraryFunction(address=frz.Address.from_capa(f.address), name=function_name)
                 )
                 n_libs = len(library_functions_list)
-                percentage = round(100 * (n_libs / n_funcs))
-                pbar.update(task, postfix=f"skipped {n_libs} library functions, {percentage}%")
+                percentage = round(100 * ((n_libs + n_unreachable) / n_funcs)) if n_funcs else 0
+                pbar.update(
+                    task,
+                    postfix=(f"skipped {n_libs} library functions, {n_unreachable} unreachable, {percentage}%"),
+                )
+                pbar.advance(task)
+                continue
+
+            if (
+                reachability_config.prune
+                and reachability_report is not None
+                and not reachability_report.is_reachable(f.address)
+            ):
+                n_unreachable += 1
+                logger.debug(
+                    "pruning unreachable function 0x%x: %s",
+                    f.address,
+                    reachability_report.explain(f.address),
+                )
+                percentage = round(100 * ((n_libs + n_unreachable) / n_funcs)) if n_funcs else 0
+                pbar.update(
+                    task,
+                    postfix=(f"skipped {n_libs} library functions, {n_unreachable} unreachable, {percentage}%"),
+                )
                 pbar.advance(task)
                 continue
 
@@ -250,4 +318,9 @@ def find_static_capabilities(
         )
     )
 
-    return Capabilities(matches, feature_counts, tuple(library_functions_list))
+    return Capabilities(
+        matches,
+        feature_counts,
+        tuple(library_functions_list),
+        reachability=reachability_report,
+    )
